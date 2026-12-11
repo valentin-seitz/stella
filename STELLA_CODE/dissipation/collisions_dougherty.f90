@@ -215,6 +215,10 @@ contains
       end do
 
       ia = 1
+      !$omp parallel do default(none) &
+      !$omp firstprivate(kxkyz_lo, ia) &
+      !$omp private(ikxkyz, iky, ikx, iz, is) &
+      !$omp shared(bb_vpa, code_dt, spec, kperp2, bmag, dvpa)
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -223,6 +227,7 @@ contains
          bb_vpa(:, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 1./dvpa**2)
       end do
+      !$omp end parallel do
 
    end subroutine init_vpadiff_matrix
 
@@ -273,6 +278,10 @@ contains
       ! where h'(i+1/2) = (h(i+1)-h(i))/(mu(i+1)-mu(i))
       ! left  endpoint i=1   -> mu(i-1/2) = 0
       ! right endpoint i=nmu -> h(i+1/2) = h'(i+1/2) = 0 (these are the two boundary conditions)
+      !$omp parallel do default(none) &
+      !$omp firstprivate(kxkyz_lo, ia, nmu) &
+      !$omp private(ikxkyz, iky, ikx, iz, is) &
+      !$omp shared(bb_mu, code_dt, spec, kperp2, bmag, dmu, dmu_cell, mu_cell, wgts_mu_bare)
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -289,6 +298,7 @@ contains
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
                + mu_cell(nmu - 1) * (1.0 / (dmu(nmu - 1) * bmag(ia, iz)) + 1.0) / wgts_mu_bare(nmu))
       end do
+      !$omp end parallel do
 
    end subroutine init_mudiff_matrix
 
@@ -919,12 +929,16 @@ contains
 
       !----------------------------------------------------------------------
 
-      ! Allocate temporary arrays
-      allocate (g0(nvpa, nmu))
-
       ! Initialise sum
       fld = 0.
-      
+
+      ! Every (kx,ky,z,species) point fills its own element of <fld>, so the threads do not share any data
+      !$omp parallel default(none) &
+      !$omp firstprivate(kxkyz_lo, nvpa, nmu) &
+      !$omp private(ikxkyz, iky, ikx, iz, it, is, g0) &
+      !$omp shared(g, fld, vpa, aj0v)
+      allocate (g0(nvpa, nmu))
+      !$omp do
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -934,9 +948,9 @@ contains
          g0 = g(:, :, ikxkyz) * spread(vpa, 2, nmu) * spread(aj0v(:, ikxkyz), 1, nvpa)
          call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
       end do
-      
-      ! Deallocate temporary arrays
+      !$omp end do
       deallocate (g0)
+      !$omp end parallel
       
       ! Sum the values on all processors and send them to <proc0>
       call sum_allreduce(fld)
@@ -969,12 +983,16 @@ contains
 
       !----------------------------------------------------------------------
 
-      ! Allocate temporary arrays
-      allocate (g0(nvpa, nmu))
-
       ! Initialise sum
       fld = 0.
-      
+
+      ! Every (kx,ky,z,species) point fills its own element of <fld>, so the threads do not share any data
+      !$omp parallel default(none) &
+      !$omp firstprivate(kxkyz_lo, nvpa, nmu) &
+      !$omp private(ikxkyz, iky, ikx, iz, it, is, g0) &
+      !$omp shared(g, fld, vperp2, aj1v)
+      allocate (g0(nvpa, nmu))
+      !$omp do
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -988,9 +1006,9 @@ contains
          g0 = g(:, :, ikxkyz) * spread(vperp2(1, iz, :) * aj1v(:, ikxkyz), 1, nvpa)
          call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
       end do
-      
-      ! Deallocate temporary arrays
+      !$omp end do
       deallocate (g0)
+      !$omp end parallel
 
       ! Sum the values on all processors and send them to <proc0>
       call sum_allreduce(fld)
@@ -1023,12 +1041,16 @@ contains
 
       !----------------------------------------------------------------------
 
-      ! Allocate temporary arrays
-      allocate (g0(nvpa, nmu))
-
       ! Initialise sum
       fld = 0.
-      
+
+      ! Every (kx,ky,z,species) point fills its own element of <fld>, so the threads do not share any data
+      !$omp parallel default(none) &
+      !$omp firstprivate(kxkyz_lo, nvpa, nmu) &
+      !$omp private(ikxkyz, iky, ikx, iz, it, is, g0) &
+      !$omp shared(g, fld, vpa, aj0v)
+      allocate (g0(nvpa, nmu))
+      !$omp do
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -1039,9 +1061,9 @@ contains
               * spread(aj0v(:, ikxkyz), 1, nvpa) / 1.5
          call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
       end do
-      
-      ! Deallocate temporary arrays
+      !$omp end do
       deallocate (g0)
+      !$omp end parallel
 
       ! Sum the values on all processors and send them to <proc0>
       call sum_allreduce(fld)
@@ -1073,12 +1095,16 @@ contains
 
       !----------------------------------------------------------------------
 
-      ! Allocate temporary arrays
-      allocate (g0(nvpa, nmu))
-
       ! Initialise sum
       fld = 0.
-      
+
+      ! Every (kx,ky,z,species) point fills its own element of <fld>, so the threads do not share any data
+      !$omp parallel default(none) &
+      !$omp firstprivate(kxkyz_lo, nvpa, nmu) &
+      !$omp private(ikxkyz, iky, ikx, iz, it, is, g0) &
+      !$omp shared(g, fld, vperp2, aj0v)
+      allocate (g0(nvpa, nmu))
+      !$omp do
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -1089,9 +1115,9 @@ contains
               * spread(aj0v(:, ikxkyz), 1, nvpa) / 1.5
          call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
       end do
-      
-      ! Deallocate temporary arrays
+      !$omp end do
       deallocate (g0)
+      !$omp end parallel
 
       ! Sum the values on all processors and send them to <proc0>
       call sum_allreduce(fld)
@@ -1213,7 +1239,12 @@ contains
 
          ! Take vpa derivatives
          allocate (coll(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nvpa, nmu, ia, vpa_operator, mu_operator) &
+         !$omp private(ikxkyz, iky, ikx, iz, is, imu, iv, tfac, mucoll) &
+         !$omp shared(gvmu, coll, spec, rho_d_clamped, bmag, dBdrho, kperp2)
          allocate (mucoll(nmu))
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -1241,7 +1272,10 @@ contains
             end if
             gvmu(:, :, ikxkyz) = coll(:, :, ikxkyz)
          end do
-         deallocate (coll, mucoll)
+         !$omp end do
+         deallocate (mucoll)
+         !$omp end parallel
+         deallocate (coll)
 
          ! Remap so that (ky,kx,z,tube) local
          call gather(kxkyz2vmu, gvmu, tmp_vmulo)
@@ -1279,7 +1313,12 @@ contains
 
          ! Take vpa derivatives
          allocate (coll(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nvpa, nmu, ia, kfac, vpa_operator, mu_operator, momentum_conservation, energy_conservation) &
+         !$omp private(ikxkyz, iky, ikx, iz, is, imu, iv, mucoll) &
+         !$omp shared(gvmu, coll, spec, bmag, kperp2)
          allocate (mucoll(nmu))
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -1304,7 +1343,10 @@ contains
             ! before re-allocating tmp_vmulo
             gvmu(:, :, ikxkyz) = coll(:, :, ikxkyz) - 0.5 * kfac * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 * gvmu(:, :, ikxkyz)
          end do
-         deallocate (coll, mucoll)
+         !$omp end do
+         deallocate (mucoll)
+         !$omp end parallel
+         deallocate (coll)
 
          ! Remap so that (ky,kx,z,tube) local
          call gather(kxkyz2vmu, gvmu, tmp_vmulo)
@@ -1817,7 +1859,6 @@ contains
 
       ! Local variables
       integer :: ikxkyz, iky, ikx, iz, it, is, ia
-      integer :: imu
       integer :: idx
       real, dimension(:, :), allocatable :: tmp
       complex, dimension(:, :, :, :, :), allocatable :: flds, flds_solved
@@ -1833,7 +1874,7 @@ contains
 
       ! Store input g for use later, as g will be overwritten below
       allocate (g_in(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
-      g_in = g
+      call copy_kxkyz(g, g_in)
 
       ! h = g + (Z/T) J0 phi F0 + 4 mu (J1/b) bpar F0 uses the B_par of the start of the step, in the inhomogeneous
       ! solution as well as in the final solve. Before, the inhomogeneous solution lacked the B_par part of h, and
@@ -1848,12 +1889,7 @@ contains
 
       ! Since backwards difference in time, (I-dt*D)h_inh^{n+1} = g^{***}
       ! g = g^{***}.  tridag below inverts above equation to get h_inh^{n+1}
-      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
-         is = is_idx(kxkyz_lo, ikxkyz)
-         do imu = 1, nmu
-            call tridag(1, aa_vpa(:, is), bb_vpa(:, ikxkyz), cc_vpa(:, is), g(:, imu, ikxkyz))
-         end do
-      end do
+      call invert_vpadiff_matrix(g)
 
       allocate (flds(naky, nakx, -nzgrid:nzgrid, ntubes, nresponse_vpa))
       allocate (flds_zf(nakx, ntubes, nresponse_vpa)); flds_zf = 0.
@@ -1946,15 +1982,20 @@ contains
       flds = flds_solved
       deallocate (flds_solved)
 
-      g = g_in
+      call copy_kxkyz(g_in, g)
 
       ! RHS is g^{***} + Ze/T*<phi^{n+1}>*F0 + 2*dt*nu*J0*F0*(vpa*upar+(v^2-3/2)*temp)
       ! first two terms added via g_to_h subroutine
       call g_to_h(g, phi, bpar, fphi)
 
-      allocate (tmp(nvpa, nmu))
-
+      ! Every (kx,ky,z,species) point only changes its own g, so the threads do not share any data
       if (momentum_conservation .or. energy_conservation) then
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nvpa, nmu, idx, momentum_conservation, energy_conservation) &
+         !$omp private(ikxkyz, iky, ikx, iz, it, is, tmp) &
+         !$omp shared(g, flds, code_dt, spec, maxwell_vpa, maxwell_mu, aj0v, vpa, vperp2)
+         allocate (tmp(nvpa, nmu))
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -1969,17 +2010,15 @@ contains
                g(:, :, ikxkyz) = g(:, :, ikxkyz) &
                                  + tmp * (spread(vpa**2, 2, nmu) + spread(vperp2(1, iz, :), 1, nvpa) - 1.5) * flds(iky, ikx, iz, it, idx + is - 1)
          end do
+         !$omp end do
+         deallocate (tmp)
+         !$omp end parallel
       end if
 
-      deallocate (tmp, flds, flds_zf)
+      deallocate (flds, flds_zf)
 
       ! Now invert system to get h^{n+1}
-      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
-         is = is_idx(kxkyz_lo, ikxkyz)
-         do imu = 1, nmu
-            call tridag(1, aa_vpa(:, is), bb_vpa(:, ikxkyz), cc_vpa(:, is), g(:, imu, ikxkyz))
-         end do
-      end do
+      call invert_vpadiff_matrix(g)
 
       ! Now get g^{n+1} from h^{n+1} and phi^{n+1}
       call g_to_h(g, phi, bpar, -fphi)
@@ -2026,7 +2065,6 @@ contains
 
       ! Local variables
       integer :: ikxkyz, iky, ikx, iz, it, is, ia
-      integer :: iv
       integer :: idx
       real, dimension(:, :), allocatable :: tmp
       complex, dimension(:), allocatable :: tmp2
@@ -2042,7 +2080,7 @@ contains
 
       ! Store input g for use later, as g will be overwritten below
       allocate (g_in(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
-      g_in = g
+      call copy_kxkyz(g, g_in)
 
       ! h = g + (Z/T) J0 phi F0 + 4 mu (J1/b) bpar F0 uses the B_par of the start of the step, in the inhomogeneous
       ! solution as well as in the final solve. Before, the inhomogeneous solution lacked the B_par part of h, and
@@ -2057,13 +2095,7 @@ contains
 
       ! Since backwards difference in time, (I-dt*D)h_inh^{n+1} = g^{***}
       ! g = g^{***}.  tridag below inverts above equation to get h_inh^{n+1}
-      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
-         iz = iz_idx(kxkyz_lo, ikxkyz)
-         is = is_idx(kxkyz_lo, ikxkyz)
-         do iv = 1, nvpa
-            call tridag(1, aa_mu(iz, :, is), bb_mu(:, ikxkyz), cc_mu(iz, :, is), g(iv, :, ikxkyz))
-         end do
-      end do
+      call invert_mudiff_matrix(g)
 
       allocate (flds(naky, nakx, -nzgrid:nzgrid, ntubes, nresponse_mu))
       allocate (flds_zf(nakx, ntubes, nresponse_mu)); flds_zf = 0.
@@ -2155,15 +2187,20 @@ contains
       flds = flds_solved
       deallocate (flds_solved)
 
-      g = g_in
+      call copy_kxkyz(g_in, g)
 
       ! RHS is g^{***} + Ze/T*<phi^{n+1}>*F0 + ...
       ! first two terms added via g_to_h subroutine
       call g_to_h(g, phi, bpar, fphi)
 
-      allocate (tmp(nvpa, nmu))
-
+      ! Every (kx,ky,z,species) point only changes its own g, so the threads do not share any data
       if (momentum_conservation .or. energy_conservation) then
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nvpa, nmu, idx, ia, momentum_conservation, energy_conservation) &
+         !$omp private(ikxkyz, iky, ikx, iz, it, is, tmp) &
+         !$omp shared(g, flds, code_dt, spec, maxwell_vpa, maxwell_mu, kperp2, vperp2, aj0v, aj1v, bmag, vpa)
+         allocate (tmp(nvpa, nmu))
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -2181,18 +2218,15 @@ contains
                                  + flds(iky, ikx, iz, it, idx + is - 1) * tmp * spread(aj0v(:, ikxkyz), 1, nvpa) &
                                  * (spread(vpa**2, 2, nmu) + spread(vperp2(1, iz, :), 1, nvpa) - 1.5)
          end do
+         !$omp end do
+         deallocate (tmp)
+         !$omp end parallel
       end if
 
-      deallocate (tmp, flds, flds_zf)
+      deallocate (flds, flds_zf)
 
       ! Now invert system to get h^{n+1}
-      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
-         iz = iz_idx(kxkyz_lo, ikxkyz)
-         is = is_idx(kxkyz_lo, ikxkyz)
-         do iv = 1, nvpa
-            call tridag(1, aa_mu(iz, :, is), bb_mu(:, ikxkyz), cc_mu(iz, :, is), g(iv, :, ikxkyz))
-         end do
-      end do
+      call invert_mudiff_matrix(g)
 
       ! Now get g^{n+1} from h^{n+1} and phi^{n+1}
       call g_to_h(g, phi, bpar, -fphi)
@@ -2201,5 +2235,99 @@ contains
       if (em_fields) deallocate (apar_old, bpar_old, phi_zero)
 
    end subroutine advance_mudiff_implicit
+
+   !****************************************************************************
+   !                 Threaded helper routines of the implicit solve
+   !****************************************************************************
+   ! The implicit Dougherty operator works on the velocity-local distribution
+   ! g(vpa, mu, kxkyz), so every (kx,ky,z,species) point can be treated by its own
+   ! thread. These routines thread the loops over the local (kx,ky,z,species) points;
+   ! each point only changes its own data, so the results do not depend on the number
+   ! of threads.
+   !****************************************************************************
+
+   ! Copy g_from into g_to (a whole-array assignment is not shared among the threads)
+   subroutine copy_kxkyz(g_from, g_to)
+
+      use parallelisation_layouts, only: kxkyz_lo
+
+      implicit none
+
+      complex, dimension(:, :, kxkyz_lo%llim_proc:), intent(in) :: g_from
+      complex, dimension(:, :, kxkyz_lo%llim_proc:), intent(out) :: g_to
+
+      integer :: ikxkyz
+
+      !----------------------------------------------------------------------
+
+      !$omp parallel do default(none) &
+      !$omp firstprivate(kxkyz_lo) &
+      !$omp private(ikxkyz) &
+      !$omp shared(g_from, g_to)
+      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
+         g_to(:, :, ikxkyz) = g_from(:, :, ikxkyz)
+      end do
+      !$omp end parallel do
+
+   end subroutine copy_kxkyz
+
+   ! Solve (I - dt*D_vpa) h = g for every (mu, kx, ky, z, species) point
+   subroutine invert_vpadiff_matrix(g)
+
+      use calculations_finite_differences, only: tridag
+      use grids_velocity, only: nmu
+      use parallelisation_layouts, only: kxkyz_lo, is_idx
+
+      implicit none
+
+      complex, dimension(:, :, kxkyz_lo%llim_proc:), intent(in out) :: g
+
+      integer :: ikxkyz, is, imu
+
+      !----------------------------------------------------------------------
+
+      !$omp parallel do default(none) &
+      !$omp firstprivate(kxkyz_lo, nmu) &
+      !$omp private(ikxkyz, is, imu) &
+      !$omp shared(g, aa_vpa, bb_vpa, cc_vpa)
+      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
+         is = is_idx(kxkyz_lo, ikxkyz)
+         do imu = 1, nmu
+            call tridag(1, aa_vpa(:, is), bb_vpa(:, ikxkyz), cc_vpa(:, is), g(:, imu, ikxkyz))
+         end do
+      end do
+      !$omp end parallel do
+
+   end subroutine invert_vpadiff_matrix
+
+   ! Solve (I - dt*D_mu) h = g for every (vpa, kx, ky, z, species) point
+   subroutine invert_mudiff_matrix(g)
+
+      use calculations_finite_differences, only: tridag
+      use grids_velocity, only: nvpa
+      use parallelisation_layouts, only: kxkyz_lo, iz_idx, is_idx
+
+      implicit none
+
+      complex, dimension(:, :, kxkyz_lo%llim_proc:), intent(in out) :: g
+
+      integer :: ikxkyz, iz, is, iv
+
+      !----------------------------------------------------------------------
+
+      !$omp parallel do default(none) &
+      !$omp firstprivate(kxkyz_lo, nvpa) &
+      !$omp private(ikxkyz, iz, is, iv) &
+      !$omp shared(g, aa_mu, bb_mu, cc_mu)
+      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
+         iz = iz_idx(kxkyz_lo, ikxkyz)
+         is = is_idx(kxkyz_lo, ikxkyz)
+         do iv = 1, nvpa
+            call tridag(1, aa_mu(iz, :, is), bb_mu(:, ikxkyz), cc_mu(iz, :, is), g(iv, :, ikxkyz))
+         end do
+      end do
+      !$omp end parallel do
+
+   end subroutine invert_mudiff_matrix
 
 end module collisions_dougherty

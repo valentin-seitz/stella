@@ -287,19 +287,26 @@ contains
       c = c * tupwndfac
 
       if (full_flux_surface) then
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxyz_lo, nmu, nvpa, tupwndfac) &
+         !$omp private(ikxyz, iy, iz, is, sgn, imu, iv) &
+         !$omp shared(mirror_tri_a, mirror_tri_b, mirror_tri_c, a, b, c, mirror, mirror_sign)
+         !$omp do collapse(3)
          do ikxyz = kxyz_lo%llim_proc, kxyz_lo%ulim_proc
-            iy = iy_idx(kxyz_lo, ikxyz)
-            iz = iz_idx(kxyz_lo, ikxyz)
-            is = is_idx(kxyz_lo, ikxyz)
-            sgn = mirror_sign(iy, iz)
             do imu = 1, nmu
                do iv = 1, nvpa
+                  iy = iy_idx(kxyz_lo, ikxyz)
+                  iz = iz_idx(kxyz_lo, ikxyz)
+                  is = is_idx(kxyz_lo, ikxyz)
+                  sgn = mirror_sign(iy, iz)
                   mirror_tri_a(iv, imu, ikxyz) = -a(iv, sgn) * mirror(iy, iz, imu, is)
                   mirror_tri_b(iv, imu, ikxyz) = 1.0 - b(iv, sgn) * mirror(iy, iz, imu, is) * tupwndfac
                   mirror_tri_c(iv, imu, ikxyz) = -c(iv, sgn) * mirror(iy, iz, imu, is)
                end do
             end do
          end do
+         !$omp end do
+         !$omp end parallel
       else
          ! Multiply by mirror coefficient
          iy = 1
@@ -433,8 +440,14 @@ contains
          allocate (g0v(nvpa, nmu, kxyz_lo%llim_proc:kxyz_lo%ulim_alloc))
          allocate (g0x(ny, ikx_max, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
          allocate (dgdv(nvpa, nmu))
-         allocate (g_swap(naky_all, ikx_max))
 
+         ! g_swap is thread-private, allocated inside parallel region
+         !$omp parallel default(none) &
+         !$omp firstprivate(vmu_lo, nzgrid, it, naky_all, ikx_max) &
+         !$omp private(ivmu, iz, g_swap) &
+         !$omp shared(g, g0x)
+         allocate (g_swap(naky_all, ikx_max))
+         !$omp do collapse(2)
          do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             do iz = -nzgrid, nzgrid
                ! Swap from ky >= 0 and all kx to kx >= 0 and all ky
@@ -446,6 +459,10 @@ contains
                call transform_ky2y(g_swap, g0x(:, :, iz, it, ivmu))
             end do
          end do
+         !$omp end do
+         deallocate (g_swap)
+         !$omp end parallel
+
          ! Remap g so velocities are local
          call scatter(kxyz2vmu, g0x, g0v)
          ! Next, calculate dg/dvpa;
@@ -465,7 +482,7 @@ contains
 
          ! Finally add the mirror term to the RHS of the GK eqn
          call add_mirror_term_ffs(g0x, gout)
-         deallocate (dgdv, g_swap)
+         deallocate (dgdv)
       else
          allocate (g0v(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
          allocate (g0x(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
@@ -587,17 +604,24 @@ contains
 
       !-------------------------------------------------------------------------
 
+      !$omp parallel default(none) &
+      !$omp firstprivate(vmu_lo, nzgrid, ntubes, nakx) &
+      !$omp private(ivmu, imu, is, it, iz, ikx) &
+      !$omp shared(g, src, mirror)
+      !$omp do collapse(3)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-         imu = imu_idx(vmu_lo, ivmu)
-         is = is_idx(vmu_lo, ivmu)
          do it = 1, ntubes
             do iz = -nzgrid, nzgrid
+               imu = imu_idx(vmu_lo, ivmu)
+               is = is_idx(vmu_lo, ivmu)
                do ikx = 1, nakx
                   src(:, ikx, iz, it, ivmu) = src(:, ikx, iz, it, ivmu) + mirror(1, iz, imu, is) * g(:, ikx, iz, it, ivmu)
                end do
             end do
          end do
       end do
+      !$omp end do
+      !$omp end parallel
 
    end subroutine add_mirror_term
 
@@ -619,17 +643,26 @@ contains
       integer :: imu, is, ivmu
       integer :: it, iz, ikx
 
+      !-------------------------------------------------------------------------
+
+      !$omp parallel default(none) &
+      !$omp firstprivate(vmu_lo, nzgrid, ntubes, ikx_max) &
+      !$omp private(ivmu, imu, is, it, iz, ikx) &
+      !$omp shared(g, src, mirror)
+      !$omp do collapse(3)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-         imu = imu_idx(vmu_lo, ivmu)
-         is = is_idx(vmu_lo, ivmu)
          do it = 1, ntubes
             do iz = -nzgrid, nzgrid
+               imu = imu_idx(vmu_lo, ivmu)
+               is = is_idx(vmu_lo, ivmu)
                do ikx = 1, ikx_max
                   src(:, ikx, iz, it, ivmu) = src(:, ikx, iz, it, ivmu) + mirror(:, iz, imu, is) * g(:, ikx, iz, it, ivmu)
                end do
             end do
          end do
       end do
+      !$omp end do
+      !$omp end parallel
 
    end subroutine add_mirror_term_ffs
 
@@ -733,12 +766,18 @@ contains
          if (mirror_semi_lagrange) then
             call vpa_interpolation(gvmu, g0v)
          else
-            allocate (rhs(nvpa))
-
             ! If fields are not updated, then update apar before converting from g to gbar
             ! in get_mirror_rhs_g_contribution below
             if (include_apar .and. .not. fields_updated) call advance_apar(gvmu, dist, apar)
 
+            ! The (kx,ky,z,mu) points are independent: every thread solves the tridiagonal
+            ! systems in vpa of its own points, with its own right-hand side <rhs>
+            !$omp parallel default(none) &
+            !$omp firstprivate(kxkyz_lo, nmu, nvpa) &
+            !$omp private(ikxkyz, iky, ikx, iz, it, imu, apar_ikxkyz, rhs) &
+            !$omp shared(gvmu, g0v, apar, include_apar)
+            allocate (rhs(nvpa))
+            !$omp do
             do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
                iky = iky_idx(kxkyz_lo, ikxkyz)
                ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -759,6 +798,9 @@ contains
                   g0v(:, imu, ikxkyz) = rhs
                end do
             end do
+            !$omp end do
+            deallocate (rhs)
+            !$omp end parallel
 
             ! if not advancing apar, g0v now contains the updated pdf, g.
             ! if advanceing apar, g0v contains the 'inhomogeneous' pdf, g_{inh}
@@ -771,6 +813,12 @@ contains
                ! the response matrix is diagonal, so it is just a scalar divide
                apar = apar / response_apar_denom
 
+               !$omp parallel default(none) &
+               !$omp firstprivate(kxkyz_lo, nmu, nvpa) &
+               !$omp private(ikxkyz, iky, ikx, iz, it, imu, rhs) &
+               !$omp shared(g0v, apar)
+               allocate (rhs(nvpa))
+               !$omp do
                do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
                   iky = iky_idx(kxkyz_lo, ikxkyz)
                   ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -788,9 +836,10 @@ contains
                      g0v(:, imu, ikxkyz) = g0v(:, imu, ikxkyz) + rhs
                   end do
                end do
+               !$omp end do
+               deallocate (rhs)
+               !$omp end parallel
             end if
-
-            deallocate (rhs)
          end if
 
          ! then take the results and remap again so ky,kx,z local.
@@ -841,6 +890,10 @@ contains
          call region_end('mirror_redistribute')
 
          allocate (dgdvpa(nvpa, nmu, kxyz_lo%llim_proc:kxyz_lo%ulim_alloc))
+         !$omp parallel do default(none) &
+         !$omp firstprivate(kxyz_lo, nmu, tupwnd) &
+         !$omp private(ikxyz, iz, is, iy, imu) &
+         !$omp shared(g0v, dgdvpa, dvpa, mirror_sign, vpa_upwind, mirror)
          do ikxyz = kxyz_lo%llim_proc, kxyz_lo%ulim_proc
             iz = iz_idx(kxyz_lo, ikxyz)
             is = is_idx(kxyz_lo, ikxyz)
@@ -853,6 +906,7 @@ contains
                call invert_mirror_operator(imu, ikxyz, dgdvpa(:, imu, ikxyz))
             end do
          end do
+         !$omp end parallel do
          g0v = dgdvpa
          deallocate (dgdvpa)
 
@@ -995,7 +1049,6 @@ contains
    subroutine add_mirror_radial_variation(g, gout)
 
       ! Parallelisation
-      use mp, only: proc0
       use initialise_redistribute, only: kxkyz2vmu
       use timers, only: region_start, region_end
       use redistribute, only: gather, scatter
