@@ -103,6 +103,11 @@ module response_matrix
    ! their sweeps (recurrences, each step needing the previous one) can overlap
    integer, parameter :: sweep_bundle = 8
 
+   ! Response matrices of at least this size (nresponse) are LU decomposed one after
+   ! the other, each by all OpenMP threads (with PLASMA, if it is available). The
+   ! smaller ones are decomposed with LAPACK. This is a magic valuem.
+   integer, parameter :: nresponse_lu_all_threads = 3000
+
    ! The response matrix is only read from its file once, at the start
    logical :: tried_loading_response_matrix = .false.
 
@@ -268,13 +273,26 @@ contains
          ! ky with the most connections if twist-and-shift is used.
 
          ! ---------------------------------------------------------------------
-         !                   STEP 2) LU decompose the matrix 
+         !              STEP 2.A) LU decompose the large matrices
          ! ---------------------------------------------------------------------
 
-         ! LU decompose the matrix
-         call lu_decompose_response_matrix(iky)
+         ! This is done before the next matrices are built, since PLASMA needs
+         ! temporary copies of the matrix: at this point the memory of the
+         ! matrices that are not built yet is usually not in use
+         call lu_decompose_large_response_matrices(iky)
 
       end do
+
+      ! ------------------------------------------------------------------------
+      !                STEP 2.B) LU decompose the small matrices
+      ! ------------------------------------------------------------------------
+
+      ! This is done for all ky at once, since a single ky can have fewer chains
+      ! than there are OpenMP threads
+      call lu_decompose_small_response_matrices
+
+      ! Give the LU factors to the other processes of the shared-memory domain
+      call share_response_matrix_factors
 
    end subroutine construct_response_matrix
 
@@ -1357,18 +1375,24 @@ contains
 ! The decomposition uses <lu_decomposition> (PLASMA or LAPACK when available,
 ! see utils/linear_solve). The root of every shared-memory domain factorises
 ! the copy of its domain.
+!
+! The sizes of the matrices can be very different: with twist-and-shift, the
+! smallest ky has one long chain, while the largest ky have many short chains.
+! Hence there are two levels of OpenMP parallelisation:
+!     2.A) The large matrices (nresponse >= <nresponse_lu_all_threads>) are
+!          decomposed one after the other, each by all threads.
+!     2.B) The small matrices are decomposed at the same time, each by one thread.
 !===============================================================================
 
    !============================================================================
-   !                       Main LU decomposition routine 
+   !        2.A) LU decompose the large matrices of <iky>, by all threads
    !============================================================================
-   subroutine lu_decompose_response_matrix(iky)
+   subroutine lu_decompose_large_response_matrices(iky)
 
       use timers, only: region_start, region_end
       use arrays, only: response_matrix
       use grids_extended_zgrid, only: neigen
       use linear_solve, only: lu_decomposition
-      use mp_shared_memory, only: fence_shared_window, broadcast_in_domain
 
       implicit none
 
@@ -1380,28 +1404,108 @@ contains
       real :: dum
 
       ! ------------------------------------------------------------------------
-      
-      ! Start the timer
+
+      ! Only the root of the shared-memory domain has written the matrices
+      if (.not. builds_response_matrix) return
+
+      call region_start('lu_decomposition')
+      do ie = 1, neigen(iky)
+         if (get_nresponse(iky, ie) < nresponse_lu_all_threads) cycle
+         call lu_decomposition(response_matrix(iky)%eigen(ie)%zloc, response_matrix(iky)%eigen(ie)%idx, dum)
+      end do
+      call region_end('lu_decomposition')
+
+   end subroutine lu_decompose_large_response_matrices
+
+   !============================================================================
+   !      2.B) LU decompose the small matrices of all ky, by one thread each
+   !============================================================================
+   subroutine lu_decompose_small_response_matrices
+
+      use timers, only: region_start, region_end
+      use arrays, only: response_matrix
+      use grids_kxky, only: naky
+      use grids_extended_zgrid, only: neigen
+      use linear_solve, only: lu_decomposition
+
+      implicit none
+
+      ! Local variables
+      integer :: iky, ie, i, nsmall
+      integer, dimension(:), allocatable :: small_iky, small_ie
+      real :: dum
+
+      ! ------------------------------------------------------------------------
+
+      ! Only the root of the shared-memory domain has written the matrices
+      if (.not. builds_response_matrix) return
+
       call region_start('lu_decomposition')
 
-      ! Now that we have the reponse matrix for this ky and set of connected kx values
-      ! get the LU decomposition so we are ready to solve the linear system. Only
-      ! the root of the shared-memory domain has written the matrix; it decomposes
-      ! it (with its OpenMP threads) and gives the pivots to the other processes.
-      do ie = 1, neigen(iky)
-         if (builds_response_matrix) call lu_decomposition(response_matrix(iky)%eigen(ie)%zloc, response_matrix(iky)%eigen(ie)%idx, dum)
+      ! List the small matrices of all ky
+      allocate (small_iky(sum(neigen(1:naky))), small_ie(sum(neigen(1:naky))))
+      nsmall = 0
+      do iky = 1, naky
+         do ie = 1, neigen(iky)
+            if (get_nresponse(iky, ie) >= nresponse_lu_all_threads) cycle
+            nsmall = nsmall + 1
+            small_iky(nsmall) = iky
+            small_ie(nsmall) = ie
+         end do
       end do
-      if (shared_response_matrix) then
-         call fence_shared_window(response_window)
+
+      ! The threads take the matrices one at a time. With twist-and-shift, the chains
+      ! get shorter with ky, so the largest matrices are mostly done first and the
+      ! threads finish at about the same time.
+      !$omp parallel do default(none) schedule(dynamic, 1) &
+      !$omp private(i, iky, ie, dum) &
+      !$omp shared(nsmall, small_iky, small_ie, response_matrix)
+      do i = 1, nsmall
+         iky = small_iky(i)
+         ie = small_ie(i)
+         call lu_decomposition(response_matrix(iky)%eigen(ie)%zloc, response_matrix(iky)%eigen(ie)%idx, dum)
+      end do
+      !$omp end parallel do
+
+      deallocate (small_iky, small_ie)
+      call region_end('lu_decomposition')
+
+   end subroutine lu_decompose_small_response_matrices
+
+   !============================================================================
+   !        Share the LU factors with the processes of the memory domain
+   !============================================================================
+   ! The root of the shared-memory domain has written the LU factors into the
+   ! shared window, and gives the pivots to the other processes.
+   !============================================================================
+   subroutine share_response_matrix_factors
+
+      use timers, only: region_start, region_end
+      use arrays, only: response_matrix
+      use grids_kxky, only: naky
+      use grids_extended_zgrid, only: neigen
+      use mp_shared_memory, only: fence_shared_window, broadcast_in_domain
+
+      implicit none
+
+      ! Local variables
+      integer :: iky, ie
+
+      ! ------------------------------------------------------------------------
+
+      if (.not. shared_response_matrix) return
+
+      ! The time that the other processes wait for the root counts as LU decomposition
+      call region_start('lu_decomposition')
+      call fence_shared_window(response_window)
+      do iky = 1, naky
          do ie = 1, neigen(iky)
             call broadcast_in_domain(response_matrix(iky)%eigen(ie)%idx)
          end do
-      end if
-      
-      ! Stop the timer
+      end do
       call region_end('lu_decomposition')
 
-   end subroutine lu_decompose_response_matrix
+   end subroutine share_response_matrix_factors
 
 !###############################################################################
 !################### WRITE AND READ THE RESPONSE MATRIX FILE ###################
